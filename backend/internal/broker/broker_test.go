@@ -76,7 +76,7 @@ func TestOutboxPublisherMarksPublishedOnlyAfterConfirm(t *testing.T) {
 
 	op := NewOutboxPublisher(store, pub, 20*time.Millisecond, 10, nil)
 
-	// First flush fails: events must remain unpublished in DB.
+	// Первая попытка падает: события должны остаться неопубликованными в БД.
 	op.FlushOnce(context.Background())
 
 	unpublished, _ := store.FetchUnpublished(context.Background(), 10)
@@ -87,7 +87,7 @@ func TestOutboxPublisherMarksPublishedOnlyAfterConfirm(t *testing.T) {
 		t.Fatalf("expected 0 published messages, got %d", len(pub.published))
 	}
 
-	// Broker recovers: both events are published and marked.
+	// Брокер восстанавливается: оба события публикуются и отмечаются в outbox.
 	pub.mu.Lock()
 	pub.fail = false
 	pub.mu.Unlock()

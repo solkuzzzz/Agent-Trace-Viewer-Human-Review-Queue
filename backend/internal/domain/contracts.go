@@ -8,7 +8,7 @@ import (
 
 const ImportMessageSchemaVersion = 1
 
-// JobState represents the lifecycle state of an asynchronous trace import job.
+// JobState описывает состояние жизненного цикла асинхронного задания импорта трейса.
 type JobState string
 
 const (
@@ -19,20 +19,20 @@ const (
 )
 
 var (
-	// ErrInvalidFormat indicates a permanent input format error that must not be retried.
+	// ErrInvalidFormat означает постоянную ошибку формата входных данных, которую не нужно повторять.
 	ErrInvalidFormat = errors.New("invalid trace format")
-	// ErrJobNotFound indicates the referenced import job does not exist in storage.
+	// ErrJobNotFound означает, что указанное задание импорта не найдено в хранилище.
 	ErrJobNotFound = errors.New("import job not found")
 )
 
-// ImportMessage is the JSON payload published to RabbitMQ queue `trace.import`.
+// ImportMessage — JSON-сообщение, публикуемое в очередь RabbitMQ `trace.import`.
 type ImportMessage struct {
 	EventID       string `json:"eventId"`
 	JobID         string `json:"jobId"`
 	SchemaVersion int    `json:"schemaVersion"`
 }
 
-// ImportJob captures persisted job state needed by the async worker pipeline.
+// ImportJob хранит состояние задания из БД, необходимое асинхронному конвейеру.
 type ImportJob struct {
 	JobID     string
 	State     JobState
@@ -41,7 +41,7 @@ type ImportJob struct {
 	UpdatedAt time.Time
 }
 
-// OutboxEvent represents an unpublished transactional outbox row.
+// OutboxEvent представляет неопубликованную запись в транзакционной таблице outbox.
 type OutboxEvent struct {
 	EventID     string
 	JobID       string
@@ -50,26 +50,26 @@ type OutboxEvent struct {
 	PublishedAt *time.Time
 }
 
-// ImportProcessor parses and persists a trace import job atomically.
-// Implemented by Developer 1; invoked concurrently by the Worker Pool.
+// ImportProcessor разбирает и атомарно сохраняет импортируемый трейс.
+// Реализуется разработчиком 1 и вызывается конкурентно из Worker Pool.
 type ImportProcessor interface {
 	Process(ctx context.Context, jobID string) error
 }
 
-// JobStore manages import job state transitions and lease recovery.
-// SQL implementation belongs to Developer 1.
+// JobStore управляет переходами состояний заданий и возвратом зависших задач по lease timeout.
+// SQL-реализация принадлежит разработчику 1.
 type JobStore interface {
-	// TryStart atomically transitions a job to processing if it is queued,
-	// or if its processing lease has expired. Returns alreadyDone=true when
-	// the job is already completed so duplicate deliveries are safely skipped.
+	// TryStart атомарно переводит задание в processing, если оно в очереди
+	// или истёк lease timeout. Возвращает alreadyDone=true для уже завершённых
+	// заданий, чтобы повторные доставки безопасно пропускались.
 	TryStart(ctx context.Context, jobID string, leaseTimeout time.Duration) (started bool, alreadyDone bool, err error)
 	MarkDone(ctx context.Context, jobID string) error
 	ScheduleRetry(ctx context.Context, jobID string, reason string, attempts int) error
 	MarkFailed(ctx context.Context, jobID string, reason string, attempts int) error
 }
 
-// OutboxStore reads unpublished outbox events and marks them published after broker confirm.
-// SQL implementation belongs to Developer 1.
+// OutboxStore читает неопубликованные события outbox и отмечает их после подтверждения брокера.
+// SQL-реализация принадлежит разработчику 1.
 type OutboxStore interface {
 	FetchUnpublished(ctx context.Context, limit int) ([]OutboxEvent, error)
 	MarkPublished(ctx context.Context, eventID string, publishedAt time.Time) error

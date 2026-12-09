@@ -12,12 +12,12 @@ import (
 
 const retryCountHeader = "x-retry-count"
 
-// Publisher publishes raw message bytes with optional headers and waits for broker confirmation.
+// Publisher публикует байты сообщения с заголовками и ждёт подтверждения брокера.
 type Publisher interface {
 	Publish(ctx context.Context, body []byte, headers map[string]any) error
 }
 
-// RabbitMQ wraps an AMQP connection and channels for durable queue publishing and consuming.
+// RabbitMQ оборачивает AMQP-соединение и каналы для работы с устойчивыми очередями.
 type RabbitMQ struct {
 	conn      *amqp.Connection
 	pubCh     *amqp.Channel
@@ -28,7 +28,7 @@ type RabbitMQ struct {
 	prefetch  int
 }
 
-// Connect establishes a RabbitMQ connection, declares durable queues, and enables publisher confirms.
+// Connect подключается к RabbitMQ, объявляет durable-очереди и включает publisher confirms.
 func Connect(url, queueName, dlqName string, prefetch int) (*RabbitMQ, error) {
 	if prefetch <= 0 {
 		prefetch = 8
@@ -74,12 +74,12 @@ func Connect(url, queueName, dlqName string, prefetch int) (*RabbitMQ, error) {
 	}, nil
 }
 
-// Ready reports whether the RabbitMQ connection is open.
+// Ready проверяет, что соединение с RabbitMQ открыто.
 func (r *RabbitMQ) Ready() bool {
 	return r != nil && r.conn != nil && !r.conn.IsClosed()
 }
 
-// Close closes the publisher channel and AMQP connection.
+// Close закрывает канал публикации и AMQP-соединение.
 func (r *RabbitMQ) Close() error {
 	var errs []error
 	if r.pubCh != nil {
@@ -95,7 +95,7 @@ func (r *RabbitMQ) Close() error {
 	return errors.Join(errs...)
 }
 
-// Publish sends a persistent JSON message to the main queue and waits for broker confirmation.
+// Publish отправляет persistent JSON-сообщение в основную очередь и ждёт подтверждения брокера.
 func (r *RabbitMQ) Publish(ctx context.Context, body []byte, headers map[string]any) error {
 	return r.publishTo(ctx, r.queueName, body, headers)
 }
@@ -128,7 +128,7 @@ func (r *RabbitMQ) publishTo(ctx context.Context, routingKey string, body []byte
 	}
 }
 
-// Consume opens a consumer channel with QoS prefetch and streams wrapped deliveries until ctx is cancelled.
+// Consume открывает канал чтения с QoS prefetch и передаёт доставки до отмены ctx.
 func (r *RabbitMQ) Consume(ctx context.Context) (<-chan worker.Delivery, error) {
 	ch, err := r.conn.Channel()
 	if err != nil {

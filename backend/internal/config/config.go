@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// Config holds runtime configuration for the backend service.
+// Config хранит параметры запуска backend-сервиса.
 type Config struct {
 	HTTPAddr          string
 	DatabaseURL       string
@@ -23,7 +23,7 @@ type Config struct {
 	OutboxBatchSize   int
 }
 
-// Load reads configuration from environment variables with sensible MVP defaults.
+// Load считывает конфигурацию из переменных окружения со значениями по умолчанию для MVP.
 func Load() Config {
 	return Config{
 		HTTPAddr:          getEnv("HTTP_ADDR", ":8080"),

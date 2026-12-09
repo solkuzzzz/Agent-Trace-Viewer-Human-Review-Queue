@@ -12,7 +12,7 @@ import (
 	"github.com/solkuzzzz/Agent-Trace-Viewer-Human-Review-Queue/backend/internal/domain"
 )
 
-// Delivery abstracts a single broker message delivery for testability and clean separation.
+// Delivery абстрагирует доставку сообщения от брокера для удобства тестирования.
 type Delivery interface {
 	Body() []byte
 	Attempt() int
@@ -22,7 +22,7 @@ type Delivery interface {
 	DeadLetter(ctx context.Context, reason string) error
 }
 
-// Config configures the Worker Pool behavior.
+// Config задаёт настройки Worker Pool.
 type Config struct {
 	Concurrency  int
 	QueueSize    int
@@ -33,14 +33,14 @@ type Config struct {
 	OnJobUpdated func(ctx context.Context, jobID string, state domain.JobState)
 }
 
-// Pool dispatches broker deliveries to a bounded pool of worker goroutines.
+// Pool распределяет доставки от брокера между ограниченным пулом горутин-воркеров.
 type Pool struct {
 	processor domain.ImportProcessor
 	jobs      domain.JobStore
 	cfg       Config
 }
 
-// NewPool constructs a Worker Pool with safe defaults.
+// NewPool создаёт Worker Pool со значениями по умолчанию.
 func NewPool(processor domain.ImportProcessor, jobs domain.JobStore, cfg Config) *Pool {
 	if cfg.Concurrency <= 0 {
 		cfg.Concurrency = 4
@@ -68,8 +68,8 @@ func NewPool(processor domain.ImportProcessor, jobs domain.JobStore, cfg Config)
 	}
 }
 
-// Run starts the dispatcher and worker goroutines and blocks until ctx is cancelled
-// or deliveries is closed, draining in-flight tasks before returning.
+// Run запускает диспетчер и горутины-воркеры и ждёт отмены ctx или закрытия deliveries,
+// корректно завершая текущие задачи перед выходом.
 func (p *Pool) Run(ctx context.Context, deliveries <-chan Delivery) error {
 	ch := make(chan Delivery, p.cfg.QueueSize)
 
@@ -82,8 +82,8 @@ func (p *Pool) Run(ctx context.Context, deliveries <-chan Delivery) error {
 		}(i + 1)
 	}
 
-	// Single dispatcher: reads from broker deliveries and feeds the bounded channel.
-	// Stops accepting new deliveries immediately when ctx is cancelled.
+	// Единый диспетчер: читает доставки от брокера и передаёт их в буферизованный канал.
+	// При отмене ctx сразу прекращает приём новых доставок.
 dispatchLoop:
 	for {
 		select {
@@ -96,7 +96,7 @@ dispatchLoop:
 			select {
 			case ch <- d:
 			case <-ctx.Done():
-				// Return unstarted delivery back to the broker on shutdown.
+				// Возвращаем неначатую доставку обратно в брокер при остановке сервиса.
 				_ = d.Nack(true)
 				break dispatchLoop
 			}
@@ -162,7 +162,7 @@ func (p *Pool) handleDelivery(ctx context.Context, workerID int, d Delivery) {
 		return
 	}
 
-	// Permanent format errors or missing jobs must not be retried and must not block the queue.
+	// Ошибки формата и отсутствующие задания не повторяются и не блокируют очередь.
 	if errors.Is(err, domain.ErrInvalidFormat) || errors.Is(err, domain.ErrJobNotFound) {
 		p.cfg.Logger.Warn("permanent import failure", "worker", workerID, "jobId", msg.JobID, "err", err)
 		_ = p.jobs.MarkFailed(ctx, msg.JobID, err.Error(), attempt)
@@ -171,7 +171,7 @@ func (p *Pool) handleDelivery(ctx context.Context, workerID int, d Delivery) {
 		return
 	}
 
-	// Shutdown during processing: requeue cleanly without burning retry budget.
+	// При остановке сервиса возвращаем задачу в очередь, не расходуя лимит попыток.
 	if ctx.Err() != nil {
 		_ = d.Nack(true)
 		return

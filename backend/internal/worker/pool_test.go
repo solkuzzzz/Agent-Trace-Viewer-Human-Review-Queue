@@ -280,7 +280,7 @@ func TestPoolTemporaryErrorRetriesThenDLQ(t *testing.T) {
 		RetryDelay:  5 * time.Millisecond,
 	})
 
-	// Attempt 1 -> Retry(2)
+	// Попытка 1 -> повторная отправка с attempt=2
 	deliveries := make(chan Delivery, 1)
 	d1 := newFakeDelivery("j1", 1)
 	deliveries <- d1
@@ -291,7 +291,7 @@ func TestPoolTemporaryErrorRetriesThenDLQ(t *testing.T) {
 		t.Fatalf("expected retry with attempt=2, got retried=%v next=%d", d1.retried, d1.nextAttempt)
 	}
 
-	// Attempt 3 (exhausted) -> DeadLetter + Failed
+	// Попытка 3 (лимит исчерпан) -> DLQ и статус failed
 	deliveries3 := make(chan Delivery, 1)
 	d3 := newFakeDelivery("j1", 3)
 	deliveries3 <- d3

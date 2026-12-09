@@ -9,8 +9,8 @@ import (
 	"github.com/solkuzzzz/Agent-Trace-Viewer-Human-Review-Queue/backend/internal/domain"
 )
 
-// OutboxPublisher polls unpublished outbox rows and publishes them to RabbitMQ
-// with publisher confirms, marking rows published only after confirmation.
+// OutboxPublisher читает неопубликованные записи из outbox и отправляет их в RabbitMQ
+// с publisher confirms, отмечая записи опубликованными только после подтверждения.
 type OutboxPublisher struct {
 	store      domain.OutboxStore
 	publisher  Publisher
@@ -19,7 +19,7 @@ type OutboxPublisher struct {
 	logger     *slog.Logger
 }
 
-// NewOutboxPublisher constructs an OutboxPublisher with safe defaults.
+// NewOutboxPublisher создаёт OutboxPublisher со значениями по умолчанию.
 func NewOutboxPublisher(
 	store domain.OutboxStore,
 	publisher Publisher,
@@ -46,12 +46,12 @@ func NewOutboxPublisher(
 	}
 }
 
-// Run polls the outbox periodically until ctx is cancelled.
+// Run периодически опрашивает outbox до отмены ctx.
 func (p *OutboxPublisher) Run(ctx context.Context) error {
 	ticker := time.NewTicker(p.pollPeriod)
 	defer ticker.Stop()
 
-	// Flush immediately on startup before waiting for the first tick.
+	// Выполняем первую отправку сразу при старте, не дожидаясь первого тика.
 	p.FlushOnce(ctx)
 
 	for {
@@ -64,7 +64,7 @@ func (p *OutboxPublisher) Run(ctx context.Context) error {
 	}
 }
 
-// FlushOnce fetches a batch of unpublished events and publishes them.
+// FlushOnce выбирает пакет неопубликованных событий и отправляет их в брокер.
 func (p *OutboxPublisher) FlushOnce(ctx context.Context) {
 	events, err := p.store.FetchUnpublished(ctx, p.batchSize)
 	if err != nil {
