@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/solkuzzzz/Agent-Trace-Viewer-Human-Review-Queue/backend/internal/domain"
 )
 
@@ -132,5 +133,40 @@ func TestOutboxPublisherStopsOnCancel(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("OutboxPublisher did not stop on context cancel")
+	}
+}
+
+func TestWaitForConfirmSkipsStaleConfirmAfterTimeout(t *testing.T) {
+	confirms := make(chan amqp.Confirmation, 3)
+	// Запоздалый ACK от предыдущей публикации с tag=1, затем NACK для tag=2.
+	confirms <- amqp.Confirmation{DeliveryTag: 1, Ack: true}
+	confirms <- amqp.Confirmation{DeliveryTag: 2, Ack: false}
+
+	err := waitForConfirm(context.Background(), 2, confirms)
+	if err == nil {
+		t.Fatal("expected error for NACK on deliveryTag=2, got nil despite stale ACK for tag=1")
+	}
+
+	// Теперь ACK именно для tag=3 после ещё одного запоздалого подтверждения tag=2.
+	confirms <- amqp.Confirmation{DeliveryTag: 2, Ack: true}
+	confirms <- amqp.Confirmation{DeliveryTag: 3, Ack: true}
+
+	if err := waitForConfirm(context.Background(), 3, confirms); err != nil {
+		t.Fatalf("expected nil for ACK on deliveryTag=3, got %v", err)
+	}
+}
+
+func TestWaitForConfirmHandlesTimeoutAndClosedChannel(t *testing.T) {
+	confirms := make(chan amqp.Confirmation)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Millisecond)
+	defer cancel()
+
+	if err := waitForConfirm(ctx, 1, confirms); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+
+	close(confirms)
+	if err := waitForConfirm(context.Background(), 1, confirms); err == nil {
+		t.Fatal("expected error when confirms channel is closed")
 	}
 }

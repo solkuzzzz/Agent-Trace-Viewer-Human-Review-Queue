@@ -14,18 +14,19 @@ import (
 )
 
 type fakeDelivery struct {
-	mu          sync.Mutex
-	body        []byte
-	attempt     int
-	acked       bool
-	nacked      bool
-	requeued    bool
-	retried     bool
-	nextAttempt int
-	deadLetter  bool
-	dlqReason   string
-	doneCh      chan struct{}
-	once        sync.Once
+	mu            sync.Mutex
+	body          []byte
+	attempt       int
+	acked         bool
+	nacked        bool
+	requeued      bool
+	retried       bool
+	nextAttempt   int
+	deadLetter    bool
+	dlqReason     string
+	deadLetterErr error
+	doneCh        chan struct{}
+	once          sync.Once
 }
 
 func newFakeDelivery(jobID string, attempt int) *fakeDelivery {
@@ -76,17 +77,22 @@ func (d *fakeDelivery) Retry(_ context.Context, nextAttempt int) error {
 
 func (d *fakeDelivery) DeadLetter(_ context.Context, reason string) error {
 	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.deadLetterErr != nil {
+		return d.deadLetterErr
+	}
 	d.deadLetter = true
 	d.dlqReason = reason
-	d.mu.Unlock()
 	d.finish()
 	return nil
 }
 
 type memJobStore struct {
-	mu     sync.Mutex
-	states map[string]domain.JobState
-	errors map[string]string
+	mu               sync.Mutex
+	states           map[string]domain.JobState
+	errors           map[string]string
+	markFailedErr    error
+	scheduleRetryErr error
 }
 
 func newMemJobStore(ids ...string) *memJobStore {
@@ -100,21 +106,27 @@ func newMemJobStore(ids ...string) *memJobStore {
 	return s
 }
 
-func (s *memJobStore) TryStart(_ context.Context, jobID string, _ time.Duration) (bool, bool, error) {
+func (s *memJobStore) TryStart(_ context.Context, jobID string, _ time.Duration) (domain.StartResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st, ok := s.states[jobID]
 	if !ok {
-		return false, false, domain.ErrJobNotFound
+		return domain.StartResult{}, domain.ErrJobNotFound
 	}
 	if st == domain.JobStateDone {
-		return false, true, nil
+		return domain.StartResult{Status: domain.StartAlreadyDone}, nil
+	}
+	if st == domain.JobStateFailed {
+		return domain.StartResult{
+			Status:        domain.StartAlreadyFailed,
+			FailureReason: s.errors[jobID],
+		}, nil
 	}
 	if st == domain.JobStateProcessing {
-		return false, false, nil
+		return domain.StartResult{Status: domain.StartBusy}, nil
 	}
 	s.states[jobID] = domain.JobStateProcessing
-	return true, false, nil
+	return domain.StartResult{Status: domain.StartAcquired}, nil
 }
 
 func (s *memJobStore) MarkDone(_ context.Context, jobID string) error {
@@ -127,6 +139,9 @@ func (s *memJobStore) MarkDone(_ context.Context, jobID string) error {
 func (s *memJobStore) ScheduleRetry(_ context.Context, jobID string, reason string, _ int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.scheduleRetryErr != nil {
+		return s.scheduleRetryErr
+	}
 	s.states[jobID] = domain.JobStateQueued
 	s.errors[jobID] = reason
 	return nil
@@ -135,6 +150,9 @@ func (s *memJobStore) ScheduleRetry(_ context.Context, jobID string, reason stri
 func (s *memJobStore) MarkFailed(_ context.Context, jobID string, reason string, _ int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.markFailedErr != nil {
+		return s.markFailedErr
+	}
 	s.states[jobID] = domain.JobStateFailed
 	s.errors[jobID] = reason
 	return nil
@@ -339,5 +357,139 @@ func TestPoolGracefulShutdownOnCancel(t *testing.T) {
 
 	if !d.nacked || !d.requeued {
 		t.Fatalf("expected interrupted delivery to be nacked with requeue=true")
+	}
+}
+
+func TestPoolMarkFailedErrorPreventsDLQAndAck(t *testing.T) {
+	store := newMemJobStore("j1")
+	store.markFailedErr = errors.New("db unavailable")
+
+	var notifiedFailed atomic.Bool
+	proc := funcProcessor(func(_ context.Context, _ string) error {
+		return fmt.Errorf("%w: bad json", domain.ErrInvalidFormat)
+	})
+
+	pool := NewPool(proc, store, Config{
+		Concurrency: 1,
+		RetryDelay:  5 * time.Millisecond,
+		OnJobUpdated: func(_ context.Context, _ string, state domain.JobState) {
+			if state == domain.JobStateFailed {
+				notifiedFailed.Store(true)
+			}
+		},
+	})
+
+	deliveries := make(chan Delivery, 1)
+	d := newFakeDelivery("j1", 1)
+	deliveries <- d
+	close(deliveries)
+
+	_ = pool.Run(context.Background(), deliveries)
+
+	if d.acked || d.deadLetter {
+		t.Fatalf("expected no ack and no DLQ when MarkFailed fails; acked=%v dlq=%v", d.acked, d.deadLetter)
+	}
+	if !d.nacked || !d.requeued {
+		t.Fatalf("expected delivery to be nacked with requeue=true")
+	}
+	if notifiedFailed.Load() {
+		t.Fatalf("expected OnJobUpdated(failed) not to be called when MarkFailed fails")
+	}
+}
+
+func TestPoolScheduleRetryErrorPreventsRetryPublish(t *testing.T) {
+	store := newMemJobStore("j1")
+	store.scheduleRetryErr = errors.New("db unavailable")
+
+	proc := funcProcessor(func(_ context.Context, _ string) error {
+		return errors.New("transient error")
+	})
+
+	pool := NewPool(proc, store, Config{
+		Concurrency: 1,
+		MaxAttempts: 3,
+		RetryDelay:  5 * time.Millisecond,
+	})
+
+	deliveries := make(chan Delivery, 1)
+	d := newFakeDelivery("j1", 1)
+	deliveries <- d
+	close(deliveries)
+
+	_ = pool.Run(context.Background(), deliveries)
+
+	if d.retried {
+		t.Fatalf("expected Retry not to be published when ScheduleRetry fails")
+	}
+	if !d.nacked || !d.requeued {
+		t.Fatalf("expected delivery to be nacked with requeue=true")
+	}
+}
+
+func TestPoolDeadLetterFailureRequeuesAndRecoversWithoutRerunningParser(t *testing.T) {
+	store := newMemJobStore("j1")
+
+	var procCalls atomic.Int32
+	proc := funcProcessor(func(_ context.Context, _ string) error {
+		procCalls.Add(1)
+		return fmt.Errorf("%w: corrupt span", domain.ErrInvalidFormat)
+	})
+
+	pool := NewPool(proc, store, Config{
+		Concurrency: 1,
+		RetryDelay:  5 * time.Millisecond,
+	})
+
+	// Первая доставка: MarkFailed успешен, но DeadLetter падает -> Nack(true).
+	deliveries1 := make(chan Delivery, 1)
+	d1 := newFakeDelivery("j1", 1)
+	d1.deadLetterErr = errors.New("dlq publish error")
+	deliveries1 <- d1
+	close(deliveries1)
+	_ = pool.Run(context.Background(), deliveries1)
+
+	if !d1.nacked || !d1.requeued || d1.deadLetter {
+		t.Fatalf("expected requeue when DLQ publish fails; nacked=%v requeued=%v dlq=%v", d1.nacked, d1.requeued, d1.deadLetter)
+	}
+	if store.states["j1"] != domain.JobStateFailed {
+		t.Fatalf("expected job to stay failed in DB, got %s", store.states["j1"])
+	}
+
+	// Повторная доставка уже failed-задания: парсер НЕ вызывается повторно, сообщение уходит в DLQ.
+	deliveries2 := make(chan Delivery, 1)
+	d2 := newFakeDelivery("j1", 1)
+	deliveries2 <- d2
+	close(deliveries2)
+	_ = pool.Run(context.Background(), deliveries2)
+
+	if procCalls.Load() != 1 {
+		t.Fatalf("expected parser to run only once, ran %d times", procCalls.Load())
+	}
+	if !d2.deadLetter {
+		t.Fatalf("expected redelivered failed job to be sent to DLQ")
+	}
+}
+
+func TestPoolMalformedMessageDeadLetterFailureRequeues(t *testing.T) {
+	store := newMemJobStore()
+	pool := NewPool(funcProcessor(func(_ context.Context, _ string) error { return nil }), store, Config{
+		Concurrency: 1,
+		RetryDelay:  5 * time.Millisecond,
+	})
+
+	deliveries := make(chan Delivery, 1)
+	d := &fakeDelivery{
+		body:          []byte("{bad json"),
+		attempt:       1,
+		deadLetterErr: errors.New("dlq down"),
+		doneCh:        make(chan struct{}),
+	}
+	deliveries <- d
+	close(deliveries)
+
+	_ = pool.Run(context.Background(), deliveries)
+
+	if !d.nacked || !d.requeued {
+		t.Fatalf("expected malformed delivery to be requeued when DLQ publish fails")
 	}
 }

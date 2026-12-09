@@ -104,6 +104,7 @@ func (r *RabbitMQ) publishTo(ctx context.Context, routingKey string, body []byte
 	r.pubMu.Lock()
 	defer r.pubMu.Unlock()
 
+	expectedTag := r.pubCh.GetNextPublishSeqNo()
 	err := r.pubCh.PublishWithContext(ctx, "", routingKey, false, false, amqp.Publishing{
 		ContentType:  "application/json",
 		DeliveryMode: amqp.Persistent,
@@ -114,17 +115,30 @@ func (r *RabbitMQ) publishTo(ctx context.Context, routingKey string, body []byte
 		return fmt.Errorf("publish to %q: %w", routingKey, err)
 	}
 
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case conf, ok := <-r.confirms:
-		if !ok {
-			return errors.New("publisher confirm channel closed")
+	return waitForConfirm(ctx, expectedTag, r.confirms)
+}
+
+func waitForConfirm(ctx context.Context, expectedTag uint64, confirms <-chan amqp.Confirmation) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case conf, ok := <-confirms:
+			if !ok {
+				return errors.New("publisher confirm channel closed")
+			}
+			if conf.DeliveryTag < expectedTag {
+				// Пропускаем запоздалое подтверждение от предыдущей публикации, чей ctx уже истёк.
+				continue
+			}
+			if conf.DeliveryTag > expectedTag {
+				return fmt.Errorf("unexpected confirm deliveryTag=%d (expected %d)", conf.DeliveryTag, expectedTag)
+			}
+			if !conf.Ack {
+				return fmt.Errorf("broker nacked message (deliveryTag=%d)", conf.DeliveryTag)
+			}
+			return nil
 		}
-		if !conf.Ack {
-			return fmt.Errorf("broker nacked message (deliveryTag=%d)", conf.DeliveryTag)
-		}
-		return nil
 	}
 }
 

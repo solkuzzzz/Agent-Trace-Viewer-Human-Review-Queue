@@ -56,13 +56,33 @@ type ImportProcessor interface {
 	Process(ctx context.Context, jobID string) error
 }
 
+// StartStatus описывает результат попытки взять задание в работу.
+type StartStatus string
+
+const (
+	// StartAcquired означает, что задание переведено в processing текущим воркером.
+	StartAcquired StartStatus = "acquired"
+	// StartAlreadyDone означает, что задание уже завершено (done) и повторно обрабатываться не должно.
+	StartAlreadyDone StartStatus = "already_done"
+	// StartAlreadyFailed означает, что задание уже записано как failed, но могло не дойти до DLQ.
+	StartAlreadyFailed StartStatus = "already_failed"
+	// StartBusy означает, что задание сейчас обрабатывается другим воркером с активным lease.
+	StartBusy StartStatus = "busy"
+)
+
+// StartResult возвращает исход TryStart и сохранённую причину ошибки для StartAlreadyFailed.
+type StartResult struct {
+	Status        StartStatus
+	FailureReason string
+}
+
 // JobStore управляет переходами состояний заданий и возвратом зависших задач по lease timeout.
 // SQL-реализация принадлежит разработчику 1.
 type JobStore interface {
 	// TryStart атомарно переводит задание в processing, если оно в очереди
-	// или истёк lease timeout. Возвращает alreadyDone=true для уже завершённых
-	// заданий, чтобы повторные доставки безопасно пропускались.
-	TryStart(ctx context.Context, jobID string, leaseTimeout time.Duration) (started bool, alreadyDone bool, err error)
+	// или истёк lease timeout. Для уже завершённых заданий возвращает
+	// StartAlreadyDone или StartAlreadyFailed без повторного запуска обработки.
+	TryStart(ctx context.Context, jobID string, leaseTimeout time.Duration) (StartResult, error)
 	MarkDone(ctx context.Context, jobID string) error
 	ScheduleRetry(ctx context.Context, jobID string, reason string, attempts int) error
 	MarkFailed(ctx context.Context, jobID string, reason string, attempts int) error

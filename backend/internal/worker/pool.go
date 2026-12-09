@@ -122,28 +122,42 @@ func (p *Pool) handleDelivery(ctx context.Context, workerID int, d Delivery) {
 			reason = fmt.Sprintf("malformed import message: %v", err)
 		}
 		p.cfg.Logger.Warn("invalid broker message", "worker", workerID, "reason", reason)
-		_ = d.DeadLetter(ctx, reason)
+		p.sendToDLQ(ctx, workerID, "", d, reason)
 		return
 	}
 
-	started, alreadyDone, err := p.jobs.TryStart(ctx, msg.JobID, p.cfg.LeaseTimeout)
+	startRes, err := p.jobs.TryStart(ctx, msg.JobID, p.cfg.LeaseTimeout)
 	if err != nil {
 		p.cfg.Logger.Error("failed to acquire job lease", "worker", workerID, "jobId", msg.JobID, "err", err)
 		_ = d.Nack(true)
 		return
 	}
-	if alreadyDone {
+	switch startRes.Status {
+	case domain.StartAlreadyDone:
 		p.cfg.Logger.Info("skipping already completed job", "worker", workerID, "jobId", msg.JobID)
 		_ = d.Ack()
 		return
-	}
-	if !started {
+	case domain.StartAlreadyFailed:
+		// Задание уже зафиксировано в БД как failed (например, при прошлом сбое отправки в DLQ).
+		// Повторно парсер не запускаем — доводим сообщение до DLQ.
+		reason := startRes.FailureReason
+		if reason == "" {
+			reason = "job previously marked failed"
+		}
+		p.cfg.Logger.Warn("retrying DLQ delivery for already failed job", "worker", workerID, "jobId", msg.JobID)
+		p.sendToDLQ(ctx, workerID, msg.JobID, d, reason)
+		return
+	case domain.StartBusy:
 		p.cfg.Logger.Debug("job lease held by another worker", "worker", workerID, "jobId", msg.JobID)
 		_ = d.Nack(true)
 		return
+	case domain.StartAcquired:
+		p.notify(ctx, msg.JobID, domain.JobStateProcessing)
+	default:
+		p.cfg.Logger.Error("unexpected start status", "worker", workerID, "jobId", msg.JobID, "status", startRes.Status)
+		_ = d.Nack(true)
+		return
 	}
-
-	p.notify(ctx, msg.JobID, domain.JobStateProcessing)
 
 	attempt := d.Attempt()
 	if attempt <= 0 {
@@ -165,9 +179,7 @@ func (p *Pool) handleDelivery(ctx context.Context, workerID int, d Delivery) {
 	// Ошибки формата и отсутствующие задания не повторяются и не блокируют очередь.
 	if errors.Is(err, domain.ErrInvalidFormat) || errors.Is(err, domain.ErrJobNotFound) {
 		p.cfg.Logger.Warn("permanent import failure", "worker", workerID, "jobId", msg.JobID, "err", err)
-		_ = p.jobs.MarkFailed(ctx, msg.JobID, err.Error(), attempt)
-		_ = d.DeadLetter(ctx, err.Error())
-		p.notify(ctx, msg.JobID, domain.JobStateFailed)
+		p.failAndDeadLetter(ctx, workerID, d, msg.JobID, err.Error(), attempt)
 		return
 	}
 
@@ -180,7 +192,11 @@ func (p *Pool) handleDelivery(ctx context.Context, workerID int, d Delivery) {
 	if attempt < p.cfg.MaxAttempts {
 		p.cfg.Logger.Warn("temporary import error, scheduling retry",
 			"worker", workerID, "jobId", msg.JobID, "attempt", attempt, "err", err)
-		_ = p.jobs.ScheduleRetry(ctx, msg.JobID, err.Error(), attempt)
+		if schedErr := p.jobs.ScheduleRetry(ctx, msg.JobID, err.Error(), attempt); schedErr != nil {
+			p.cfg.Logger.Error("failed to schedule retry in db", "worker", workerID, "jobId", msg.JobID, "err", schedErr)
+			p.requeueWithDelay(ctx, d)
+			return
+		}
 
 		timer := time.NewTimer(p.cfg.RetryDelay)
 		select {
@@ -200,9 +216,34 @@ func (p *Pool) handleDelivery(ctx context.Context, workerID int, d Delivery) {
 
 	p.cfg.Logger.Error("retry budget exhausted, sending to DLQ",
 		"worker", workerID, "jobId", msg.JobID, "attempts", attempt, "err", err)
-	_ = p.jobs.MarkFailed(ctx, msg.JobID, err.Error(), attempt)
-	_ = d.DeadLetter(ctx, err.Error())
-	p.notify(ctx, msg.JobID, domain.JobStateFailed)
+	p.failAndDeadLetter(ctx, workerID, d, msg.JobID, err.Error(), attempt)
+}
+
+func (p *Pool) failAndDeadLetter(ctx context.Context, workerID int, d Delivery, jobID, reason string, attempt int) {
+	if err := p.jobs.MarkFailed(ctx, jobID, reason, attempt); err != nil {
+		p.cfg.Logger.Error("failed to mark job failed", "worker", workerID, "jobId", jobID, "err", err)
+		p.requeueWithDelay(ctx, d)
+		return
+	}
+	p.notify(ctx, jobID, domain.JobStateFailed)
+	p.sendToDLQ(ctx, workerID, jobID, d, reason)
+}
+
+func (p *Pool) sendToDLQ(ctx context.Context, workerID int, jobID string, d Delivery, reason string) {
+	if err := d.DeadLetter(ctx, reason); err != nil {
+		p.cfg.Logger.Error("failed to publish message to DLQ", "worker", workerID, "jobId", jobID, "err", err)
+		p.requeueWithDelay(ctx, d)
+	}
+}
+
+func (p *Pool) requeueWithDelay(ctx context.Context, d Delivery) {
+	timer := time.NewTimer(p.cfg.RetryDelay)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+	case <-timer.C:
+	}
+	_ = d.Nack(true)
 }
 
 func (p *Pool) notify(ctx context.Context, jobID string, state domain.JobState) {
