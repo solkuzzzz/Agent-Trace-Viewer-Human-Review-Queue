@@ -25,6 +25,19 @@ jobs:
     name: Backend fmt, vet & race tests
     runs-on: ubuntu-latest
     services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: traceviewer
+          POSTGRES_PASSWORD: traceviewer
+          POSTGRES_DB: traceviewer_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U traceviewer -d traceviewer_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
       rabbitmq:
         image: rabbitmq:3.13-alpine
         ports:
@@ -34,6 +47,9 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://traceviewer:traceviewer@localhost:5432/traceviewer_test?sslmode=disable
+      RABBITMQ_URL: amqp://guest:guest@localhost:5672/
     defaults:
       run:
         working-directory: backend
@@ -54,8 +70,6 @@ jobs:
       - name: Run go vet
         run: go vet ./...
       - name: Run tests with race detector
-        env:
-          RABBITMQ_URL: amqp://guest:guest@localhost:5672/
         run: go test -race -v ./...
       - name: Build binary
         run: go build ./...
