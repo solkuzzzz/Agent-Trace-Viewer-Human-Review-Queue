@@ -193,9 +193,10 @@ func (r *RabbitMQ) Consume(ctx context.Context) (<-chan worker.Delivery, error) 
 	}
 
 	out := make(chan worker.Delivery)
+	session := &consumerSession{channel: ch}
 	go func() {
 		defer close(out)
-		defer func() { _ = ch.Close() }()
+		defer session.close()
 
 		for {
 			select {
@@ -206,13 +207,14 @@ func (r *RabbitMQ) Consume(ctx context.Context) (<-chan worker.Delivery, error) 
 					return
 				}
 				wrapped := &amqpDelivery{
-					raw:    d,
-					broker: r,
+					raw:     d,
+					broker:  r,
+					session: session,
 				}
 				select {
 				case out <- wrapped:
 				case <-ctx.Done():
-					_ = d.Nack(false, true)
+					_ = wrapped.Nack(true)
 					return
 				}
 			}
@@ -223,8 +225,38 @@ func (r *RabbitMQ) Consume(ctx context.Context) (<-chan worker.Delivery, error) 
 }
 
 type amqpDelivery struct {
-	raw    amqp.Delivery
-	broker *RabbitMQ
+	raw     amqp.Delivery
+	broker  *RabbitMQ
+	session *consumerSession
+}
+
+// Channel.Close starts the AMQP close handshake before the library marks the
+// channel closed. An ACK/NACK sent during that handshake can hit a closed or
+// reused channel number on the server. Serialize settlements with local close;
+// closing the channel itself requeues all remaining unacknowledged deliveries.
+type consumerSession struct {
+	mu      sync.Mutex
+	channel *amqp.Channel
+	closed  bool
+}
+
+func (s *consumerSession) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	_ = s.channel.Close()
+}
+
+func (s *consumerSession) settle(delivery amqp.Delivery, nack, requeue bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return amqp.ErrClosed
+	}
+	if nack {
+		return delivery.Nack(false, requeue)
+	}
+	return delivery.Ack(false)
 }
 
 func (d *amqpDelivery) Body() []byte {
@@ -252,11 +284,11 @@ func (d *amqpDelivery) Attempt() int {
 }
 
 func (d *amqpDelivery) Ack() error {
-	return d.raw.Ack(false)
+	return d.session.settle(d.raw, false, false)
 }
 
 func (d *amqpDelivery) Nack(requeue bool) error {
-	return d.raw.Nack(false, requeue)
+	return d.session.settle(d.raw, true, requeue)
 }
 
 func (d *amqpDelivery) Retry(ctx context.Context, nextAttempt int) error {
@@ -266,7 +298,7 @@ func (d *amqpDelivery) Retry(ctx context.Context, nextAttempt int) error {
 	if err := d.broker.publishTo(ctx, d.broker.queueName, d.raw.Body, headers); err != nil {
 		return err
 	}
-	return d.raw.Ack(false)
+	return d.Ack()
 }
 
 func (d *amqpDelivery) DeadLetter(ctx context.Context, reason string) error {
@@ -277,5 +309,5 @@ func (d *amqpDelivery) DeadLetter(ctx context.Context, reason string) error {
 	if err := d.broker.publishTo(ctx, d.broker.dlqName, d.raw.Body, headers); err != nil {
 		return err
 	}
-	return d.raw.Ack(false)
+	return d.Ack()
 }
