@@ -40,10 +40,12 @@ func main() {
 	defer db.Close()
 
 	var rmq *broker.RabbitMQ
-	if conn, err := broker.Connect(cfg.RabbitMQURL, cfg.RabbitMQQueue, cfg.RabbitMQDLQ, cfg.RabbitMQPrefetch); err != nil {
+	rmqCtx, rmqCancel := context.WithTimeout(ctx, 15*time.Second)
+	rmq, err = connectRabbitMQWithRetry(rmqCtx, cfg)
+	rmqCancel()
+	if err != nil {
 		logger.Warn("rabbitmq not connected at startup", "err", err)
 	} else {
-		rmq = conn
 		defer func() {
 			if err := rmq.Close(); err != nil {
 				logger.Error("close rabbitmq", "err", err)
@@ -93,6 +95,25 @@ func main() {
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("http server shutdown failed", "err", err)
+	}
+}
+
+func connectRabbitMQWithRetry(ctx context.Context, cfg config.Config) (*broker.RabbitMQ, error) {
+	var lastErr error
+	for {
+		conn, err := broker.Connect(cfg.RabbitMQURL, cfg.RabbitMQQueue, cfg.RabbitMQDLQ, cfg.RabbitMQPrefetch)
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+
+		timer := time.NewTimer(500 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, lastErr
+		case <-timer.C:
+		}
 	}
 }
 
