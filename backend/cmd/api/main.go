@@ -13,6 +13,7 @@ import (
 
 	"github.com/solkuzzzz/Agent-Trace-Viewer-Human-Review-Queue/backend/internal/broker"
 	"github.com/solkuzzzz/Agent-Trace-Viewer-Human-Review-Queue/backend/internal/config"
+	"github.com/solkuzzzz/Agent-Trace-Viewer-Human-Review-Queue/backend/internal/repository"
 )
 
 func main() {
@@ -21,6 +22,22 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	startupCtx, startupCancel := context.WithTimeout(ctx, 15*time.Second)
+	db, err := repository.Open(startupCtx, cfg.DatabaseURL)
+	if err != nil {
+		startupCancel()
+		logger.Error("postgres startup failed", "err", err)
+		os.Exit(1)
+	}
+	if err := db.Migrate(startupCtx); err != nil {
+		startupCancel()
+		db.Close()
+		logger.Error("database migration failed", "err", err)
+		os.Exit(1)
+	}
+	startupCancel()
+	defer db.Close()
 
 	var rmq *broker.RabbitMQ
 	if conn, err := broker.Connect(cfg.RabbitMQURL, cfg.RabbitMQQueue, cfg.RabbitMQDLQ, cfg.RabbitMQPrefetch); err != nil {
@@ -38,7 +55,13 @@ func main() {
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
+		probeCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := db.Ready(probeCtx); err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "not_ready", "message": "postgres dependency is not ready"})
+			return
+		}
 		if rmq == nil || !rmq.Ready() {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 				"code":    "not_ready",
