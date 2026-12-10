@@ -1,0 +1,8 @@
+# Use together with compose.yaml on the deployment host (Compose >= 2.24).
+services:
+  backend:
+    build: !reset null
+    image: ghcr.io/${GHCR_OWNER:?Set GHCR_OWNER}/agent-trace-viewer-backend:${IMAGE_TAG:?Set IMAGE_TAG}
+  frontend:
+    build: !reset null
+    image: ghcr.io/${GHCR_OWNER:?Set GHCR_OWNER}/agent-trace-viewer-frontend:${IMAGE_TAG:?Set IMAGE_TAG}

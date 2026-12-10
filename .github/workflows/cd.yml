@@ -1,9 +1,15 @@
 name: CD
 
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
     branches: [main]
+    types: [completed]
   workflow_dispatch:
+
+concurrency:
+  group: cd-main
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -11,13 +17,20 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
+  SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 jobs:
   publish-images:
+    if: ${{ (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
     name: Build and publish Docker images
     runs-on: ubuntu-latest
+    outputs:
+      owner: ${{ steps.meta.outputs.owner }}
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -33,7 +46,8 @@ jobs:
         id: meta
         run: |
           OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          SHORT_SHA=${GITHUB_SHA::7}
+          SHORT_SHA=${SOURCE_SHA::7}
+          echo "owner=${OWNER}" >> "$GITHUB_OUTPUT"
           echo "backend=${REGISTRY}/${OWNER}/agent-trace-viewer-backend" >> "$GITHUB_OUTPUT"
           echo "frontend=${REGISTRY}/${OWNER}/agent-trace-viewer-frontend" >> "$GITHUB_OUTPUT"
           echo "tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
@@ -74,10 +88,12 @@ jobs:
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          GHCR_OWNER: ${{ needs.publish-images.outputs.owner }}
+          IMAGE_TAG: ${{ needs.publish-images.outputs.tag }}
         run: |
           mkdir -p ~/.ssh
           echo "$DEPLOY_SSH_KEY" > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
           ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
           ssh -i ~/.ssh/id_deploy "${DEPLOY_USER}@${DEPLOY_HOST}" \
-            "cd '${DEPLOY_PATH}' && docker compose pull && docker compose up -d --remove-orphans"
+            "cd '${DEPLOY_PATH}' && export GHCR_OWNER='${GHCR_OWNER}' IMAGE_TAG='${IMAGE_TAG}' && docker compose -f compose.yaml -f compose.images.yaml pull && docker compose -f compose.yaml -f compose.images.yaml up -d --no-build --remove-orphans"
