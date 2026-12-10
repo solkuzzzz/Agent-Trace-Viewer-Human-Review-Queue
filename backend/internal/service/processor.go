@@ -7,7 +7,7 @@ import (
 	"fmt"
 
 	"github.com/solkuzzzz/Agent-Trace-Viewer-Human-Review-Queue/backend/internal/domain"
-	"github.com/solkuzzzz/Agent-Trace-Viewer-Human-Review-Queue/backend/task1/parser"
+	"github.com/solkuzzzz/Agent-Trace-Viewer-Human-Review-Queue/backend/internal/parser"
 )
 
 // Store exposes only operations needed by the processor. Job leases, retries,

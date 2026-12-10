@@ -6,5 +6,6 @@ dist
 backend
 *.log
 *.zip
+*.7z
 .env
 .env.*

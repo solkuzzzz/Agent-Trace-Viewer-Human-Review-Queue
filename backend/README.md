@@ -1,9 +1,8 @@
 # Go backend
 
-The backend is a modular monolith. This milestone implements the domain and
-PostgreSQL storage foundation; the JSON/JSONL parser, application services and
-product HTTP endpoints are the next milestone. The worker and broker packages
-are implemented independently and are not yet wired to an import processor.
+The backend is a modular monolith. The HTTP API, PostgreSQL outbox, RabbitMQ,
+worker pool and JSON/JSONL import processor run together in `cmd/api`.
+All packages and tests belong to the single `backend/go.mod` module.
 
 ## Run
 
@@ -13,11 +12,15 @@ From the repository root:
 docker compose up --build
 ```
 
-The API currently serves `GET /health` and `GET /ready` on port 8080. At startup
+The API serves `/api/v1` on port 8080. Swagger UI is at `/swagger/` and its
+embedded OpenAPI document at `/openapi.yaml`; both also work through the
+frontend Nginx proxy. At startup
 it connects to PostgreSQL and applies embedded, ordered SQL migrations under a
 transactional advisory lock. Startup fails if migration or connection fails.
 Readiness checks PostgreSQL and RabbitMQ; liveness only checks the HTTP process.
-RabbitMQ reconnect and application worker wiring remain integration work.
+The pipeline reconnects to RabbitMQ and recreates its consumer and publisher
+after a connection or channel failure. Readiness stays unavailable until the
+pipeline is running. During an outage, uploads remain durably queued in PostgreSQL.
 
 To run the API outside Compose, set `DATABASE_URL` and `RABBITMQ_URL` and run
 `go run ./cmd/api` from `backend/`. Default credentials are for local development.
@@ -33,10 +36,10 @@ environment.
   import may contain multiple complete traces, one per line.
 - `TryStart` atomically claims a queued job or an expired processing lease.
   Completed jobs are skipped; failed jobs preserve the reason for DLQ recovery.
-- `SaveImport` accepts normalized `domain.ImportedTrace` records from the future
-  parser. It writes the entire batch and marks the job done in one transaction.
+- `SaveImport` accepts normalized `domain.ImportedTrace` records from the
+  parser in `internal/parser`. It writes the entire batch and marks the job done in one transaction.
   Conflicting trace IDs roll back every record; redelivery of a done job is a no-op.
-  The future processor must classify invalid/conflicting input as permanent errors.
+  The processor classifies invalid/conflicting input as permanent errors.
 - Original trace JSON and source file bytes are retained separately. Span payloads
   preserve optional fields and unknown attributes supplied by the parser. Parent
   links have no FK so cycles and missing parents remain diagnosable. Historical
@@ -63,6 +66,13 @@ go vet ./...
 go test -race ./...
 ```
 
+Upload with `curl -F file=@../fixtures/valid.json http://localhost:8080/api/v1/imports`.
+Poll `GET /api/v1/imports/{jobId}`, then read `/api/v1/traces/{traceId}`.
+Pending requests are at `/api/v1/approvals`; submit JSON decisions to
+`POST /api/v1/approvals/{id}/decision` and export `/api/v1/reviews/export`.
+`GET /api/v1/events` returns 501 until the events module is implemented;
+its assignment is preserved in [the events/simulator task](../docs/backend-events-simulator.md).
+
 PostgreSQL integration tests require a disposable database and permission to
 create schemas. Every test creates and removes its own schema:
 
@@ -74,3 +84,5 @@ Without `TEST_DATABASE_URL`, integration tests explicitly skip. CI supplies a
 real PostgreSQL 16 service and runs them with the race detector. Coverage includes
 outbox creation, leases, atomic rollback of conflicting JSONL batches, idempotent
 redelivery, historical decisions, broken links, concurrent reviewers and export.
+CI also supplies RabbitMQ and exercises the runtime pipeline from HTTP upload
+through the real outbox, broker and worker to persisted traces and decisions.

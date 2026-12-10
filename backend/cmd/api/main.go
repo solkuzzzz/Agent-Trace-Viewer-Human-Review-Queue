@@ -2,17 +2,17 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
-	"github.com/solkuzzzz/Agent-Trace-Viewer-Human-Review-Queue/backend/internal/broker"
 	"github.com/solkuzzzz/Agent-Trace-Viewer-Human-Review-Queue/backend/internal/config"
+	"github.com/solkuzzzz/Agent-Trace-Viewer-Human-Review-Queue/backend/internal/httpapi"
 	"github.com/solkuzzzz/Agent-Trace-Viewer-Human-Review-Queue/backend/internal/repository"
 )
 
@@ -39,45 +39,31 @@ func main() {
 	startupCancel()
 	defer db.Close()
 
-	var rmq *broker.RabbitMQ
-	rmqCtx, rmqCancel := context.WithTimeout(ctx, 15*time.Second)
-	rmq, err = connectRabbitMQWithRetry(rmqCtx, cfg)
-	rmqCancel()
-	if err != nil {
-		logger.Warn("rabbitmq not connected at startup", "err", err)
-	} else {
-		defer func() {
-			if err := rmq.Close(); err != nil {
-				logger.Error("close rabbitmq", "err", err)
-			}
-		}()
-	}
+	pipeline := &importPipeline{store: db, cfg: cfg, logger: logger}
+	pipelineDone := make(chan struct{})
+	go func() {
+		defer close(pipelineDone)
+		pipeline.Run(ctx)
+	}()
+	defer func() { stop(); <-pipelineDone }()
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-	})
-	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
-		probeCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-		if err := db.Ready(probeCtx); err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "not_ready", "message": "postgres dependency is not ready"})
-			return
+	api, err := httpapi.New(httpapi.Options{Store: db, Logger: logger, Ready: func(ctx context.Context) error {
+		if !pipeline.ready.Load() {
+			return httpapi.ErrUnavailable
 		}
-		if rmq == nil || !rmq.Ready() {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-				"code":    "not_ready",
-				"message": "rabbitmq dependency is not ready",
-			})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
-	})
+		return db.Ready(ctx)
+	}})
+	if err != nil {
+		logger.Error("HTTP API configuration failed", "err", err)
+		return
+	}
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           mux,
+		Handler:           api,
 		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 
 	go func() {
@@ -96,29 +82,4 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("http server shutdown failed", "err", err)
 	}
-}
-
-func connectRabbitMQWithRetry(ctx context.Context, cfg config.Config) (*broker.RabbitMQ, error) {
-	var lastErr error
-	for {
-		conn, err := broker.Connect(cfg.RabbitMQURL, cfg.RabbitMQQueue, cfg.RabbitMQDLQ, cfg.RabbitMQPrefetch)
-		if err == nil {
-			return conn, nil
-		}
-		lastErr = err
-
-		timer := time.NewTimer(500 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, lastErr
-		case <-timer.C:
-		}
-	}
-}
-
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
 }

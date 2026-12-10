@@ -16,8 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/solkuzzzz/Agent-Trace-Viewer-Human-Review-Queue/backend/internal/domain"
+	"github.com/solkuzzzz/Agent-Trace-Viewer-Human-Review-Queue/backend/internal/parser"
 	"github.com/solkuzzzz/Agent-Trace-Viewer-Human-Review-Queue/backend/internal/repository"
-	"github.com/solkuzzzz/Agent-Trace-Viewer-Human-Review-Queue/backend/task1/parser"
 )
 
 func TestPostgresInputErrorClassification(t *testing.T) {

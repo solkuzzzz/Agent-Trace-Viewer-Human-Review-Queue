@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
+	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/solkuzzzz/Agent-Trace-Viewer-Human-Review-Queue/backend/internal/worker"
@@ -30,13 +32,43 @@ type RabbitMQ struct {
 
 // Connect подключается к RabbitMQ, объявляет durable-очереди и включает publisher confirms.
 func Connect(url, queueName, dlqName string, prefetch int) (*RabbitMQ, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return ConnectContext(ctx, url, queueName, dlqName, prefetch)
+}
+
+// ConnectContext bounds both dialing and the AMQP handshake by the caller's deadline.
+func ConnectContext(ctx context.Context, url, queueName, dlqName string, prefetch int) (*RabbitMQ, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if prefetch <= 0 {
 		prefetch = 8
 	}
 
-	conn, err := amqp.Dial(url)
+	var socket net.Conn
+	conn, err := amqp.DialConfig(url, amqp.Config{Dial: func(network, address string) (net.Conn, error) {
+		var err error
+		socket, err = (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		if callerDeadline, ok := ctx.Deadline(); ok && callerDeadline.Before(deadline) {
+			deadline = callerDeadline
+		}
+		if err = socket.SetDeadline(deadline); err != nil {
+			_ = socket.Close()
+			return nil, err
+		}
+		return socket, nil
+	}})
 	if err != nil {
 		return nil, fmt.Errorf("dial rabbitmq: %w", err)
+	}
+	if err := socket.SetDeadline(time.Time{}); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("clear rabbitmq handshake deadline: %w", err)
 	}
 
 	pubCh, err := conn.Channel()
@@ -76,7 +108,7 @@ func Connect(url, queueName, dlqName string, prefetch int) (*RabbitMQ, error) {
 
 // Ready проверяет, что соединение с RabbitMQ открыто.
 func (r *RabbitMQ) Ready() bool {
-	return r != nil && r.conn != nil && !r.conn.IsClosed()
+	return r != nil && r.conn != nil && !r.conn.IsClosed() && r.pubCh != nil && !r.pubCh.IsClosed()
 }
 
 // Close закрывает канал публикации и AMQP-соединение.

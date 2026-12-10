@@ -19,7 +19,7 @@ Most existing solutions — Langfuse, LangSmith, and similar — are _post-hoc o
 - **Primary audience: an engineer debugging a failed, slow, or looping agent run.**
 - **Secondary audience: a reviewer who must approve a risky action before execution.**
 
-## What the app can do
+## Planned product capabilities
 
 - **Timeline** — nested spans (agent → tool call → LLM call), duration bars, collapse/expand, status via icon _and_ text (never color alone), cost and token totals aggregated over the tree.
 - **Detail panel** — progressive disclosure: brief summary → reasoning/arguments → full raw payload, with a diff view across attempts.
@@ -42,23 +42,20 @@ Hierarchy is the correct primary representation: an agent run _is_ a tree (agent
 ## Tech stack
 
 - React 19 + TypeScript (strict) + Vite
-- TanStack Virtual for large trace lists
-- Zustand for state
-- CSS Modules
-- Vitest + Testing Library, Playwright for e2e
-- axe-core in CI for accessibility
+- Zod for defensive fixture validation; Node's test runner for parser/tree tests
+- Planned: virtualization, state management, component/e2e and accessibility tests
 - Go backend in `backend/`: PostgreSQL storage, RabbitMQ and a worker pool; see [backend documentation](./backend/README.md).
 
 ## Quick start
 
 ```bash
-git clone https://github.com/<you>/agent-trace-viewer.git
-cd agent-trace-viewer
+git clone https://github.com/solkuzzzz/Agent-Trace-Viewer-Human-Review-Queue.git
+cd Agent-Trace-Viewer-Human-Review-Queue
 npm install
 npm run dev
 ```
 
-The current frontend runs on fixture traces from `fixtures/`. The Go backend is being developed alongside it; run `docker compose up --build` for the backend environment. Product API integration is the next milestone.
+The current frontend displays a collapsible span tree, basic details and data issues from three local fixtures. The Go backend exposes imports, job status, traces, approval decisions and JSONL export, with a working asynchronous import pipeline. Run `docker compose up --build` for the full environment; open `/swagger/` on port 8080 or 3000 for API documentation. Connecting React to this API is the next milestone. See [the integration review and remaining work](docs/integration-review.md).
 
 ## Project structure (in process)
 
