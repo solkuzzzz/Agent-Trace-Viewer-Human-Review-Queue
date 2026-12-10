@@ -1,0 +1,7 @@
+.git
+.DS_Store
+*.log
+*.test
+coverage.*
+.env
+.env.*
