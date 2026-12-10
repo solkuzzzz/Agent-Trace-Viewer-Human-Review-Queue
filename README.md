@@ -47,7 +47,7 @@ Hierarchy is the correct primary representation: an agent run _is_ a tree (agent
 - CSS Modules
 - Vitest + Testing Library, Playwright for e2e
 - axe-core in CI for accessibility
-- Deploy on Vercel; no backend
+- Go backend in `backend/`: PostgreSQL storage, RabbitMQ and a worker pool; see [backend documentation](./backend/README.md).
 
 ## Quick start
 
@@ -58,7 +58,7 @@ npm install
 npm run dev
 ```
 
-No API keys or backend needed — the app runs entirely on fixture traces from `fixtures/`.
+The current frontend runs on fixture traces from `fixtures/`. The Go backend is being developed alongside it; run `docker compose up --build` for the backend environment. Product API integration is the next milestone.
 
 ## Project structure (in process)
 
