@@ -1,0 +1,369 @@
+openapi: 3.0.3
+info:
+  title: Agent Trace Viewer API
+  version: 0.1.0
+  description: Local MVP for recorded traces. No authentication or real command execution. Identifiers are strings; source timestamps are milliseconds. SSE is optional until module 3 is connected.
+servers:
+  - url: /
+paths:
+  /api/v1/imports:
+    post:
+      operationId: createImport
+      summary: Queue one JSON or JSONL file
+      description: Exactly one file part is required. File limit is 10 MiB; total multipart request limit is 10 MiB plus 64 KiB. Parsing is asynchronous. JSONL contains one complete Trace per nonblank line; one job may create multiple traces. Invalid trace envelopes reject the batch atomically.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              additionalProperties: false
+              properties:
+                file: {type: string, format: binary}
+      responses:
+        '202':
+          description: Source and outbox event committed
+          headers:
+            Location: {schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobId]
+                properties:
+                  jobId: {type: string}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
+        '422': {$ref: '#/components/responses/InvalidData'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/imports/{id}:
+    get:
+      operationId: getImport
+      parameters:
+        - {$ref: '#/components/parameters/ID'}
+      responses:
+        '200':
+          description: Job status; traceIds may contain multiple IDs after JSONL import. Stored processing errors are summarized to avoid exposing dependency details.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ImportJob'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/traces:
+    get:
+      operationId: listTraces
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Offset'}
+      responses:
+        '200':
+          description: Page ordered by creation time descending and ID
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, limit, offset]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/TraceSummary'}}
+                  limit: {type: integer}
+                  offset: {type: integer}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/traces/{id}:
+    get:
+      operationId: getTrace
+      parameters:
+        - {$ref: '#/components/parameters/ID'}
+      responses:
+        '200':
+          description: Normalized Trace; source links and original arguments remain unchanged
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Trace'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/approvals:
+    get:
+      operationId: listApprovals
+      parameters:
+        - name: state
+          in: query
+          schema: {type: string, enum: [pending, decided], default: pending}
+        - {$ref: '#/components/parameters/TraceID'}
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Offset'}
+      responses:
+        '200':
+          description: Page ordered by creation time and ID; historical decisions are excluded from pending
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, limit, offset]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Approval'}}
+                  limit: {type: integer}
+                  offset: {type: integer}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/approvals/{id}/decision:
+    post:
+      operationId: decideApproval
+      parameters:
+        - {$ref: '#/components/parameters/ID'}
+      requestBody:
+        required: true
+        description: At most 64 KiB; unknown/duplicate fields, null string fields and trailing JSON values are rejected. editedArguments is required only for edit; explicit JSON null is valid. decidedBy is an unverified demo label.
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DecisionInput'}
+            example:
+              verdict: edit
+              editedArguments: {path: demo.txt}
+              rationale: Corrected the path
+              decidedBy: reviewer
+      responses:
+        '201':
+          description: Decision and audit committed. Event notification is best effort after commit; its failure does not invalidate this response.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HumanDecision'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
+        '422': {$ref: '#/components/responses/InvalidData'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/reviews/export:
+    get:
+      operationId: exportReviews
+      parameters:
+        - {$ref: '#/components/parameters/TraceID'}
+      responses:
+        '200':
+          description: JSONL download; each decision also includes traceId. No matches produce an empty file. Errors before streaming use JSON; errors after streaming abort the connection.
+          headers:
+            Content-Disposition: {schema: {type: string}, example: 'attachment; filename="reviews.jsonl"'}
+          content:
+            application/x-ndjson:
+              schema: {type: string}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/events:
+    get:
+      operationId: subscribeEvents
+      description: Extension point for module 3. Sends import.updated and approval.decided after commit, without raw payloads. PostgreSQL remains the source of truth; clients repeat GET after reconnect. No replay or guaranteed event delivery is provided by this module.
+      responses:
+        '200':
+          description: SSE stream when an event handler is connected
+          content:
+            text/event-stream:
+              schema: {type: string}
+        '501':
+          description: SSE handler is not connected
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+  /health:
+    get:
+      operationId: health
+      responses:
+        '200':
+          description: HTTP process is alive
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Health'}
+  /ready:
+    get:
+      operationId: ready
+      responses:
+        '200':
+          description: PostgreSQL and RabbitMQ checks passed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Health'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+components:
+  parameters:
+    ID:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, minLength: 1}
+    TraceID:
+      name: traceId
+      in: query
+      schema: {type: string}
+    Limit:
+      name: limit
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+    Offset:
+      name: offset
+      in: query
+      schema: {type: integer, minimum: 0, default: 0}
+  responses:
+    BadRequest:
+      description: Invalid request or query
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Conflict:
+      description: Resource conflict or decision already exists
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    TooLarge:
+      description: Request or file exceeds its limit
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    UnsupportedMedia:
+      description: Unsupported Content-Type
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    InvalidData:
+      description: Unsupported import format or invalid data
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Internal:
+      description: Internal error with no dependency details
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Unavailable:
+      description: A required dependency is unavailable
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: {type: string}
+        message: {type: string}
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status: {type: string, enum: [ok, ready]}
+    ImportJob:
+      type: object
+      required: [jobId, state, attempts, traceIds, updatedAt]
+      properties:
+        jobId: {type: string}
+        state: {type: string, enum: [queued, processing, done, failed]}
+        attempts: {type: integer, minimum: 0}
+        error: {type: string}
+        traceIds: {type: array, items: {type: string}}
+        updatedAt: {type: string, format: date-time}
+    TraceSummary:
+      type: object
+      required: [id, name, startTime, endTime, spanCount]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        startTime: {type: number}
+        endTime: {type: number, nullable: true}
+        spanCount: {type: integer, minimum: 0}
+    Trace:
+      type: object
+      required: [id, name, startTime, endTime, spans, decisions, parseIssues]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        startTime: {type: number}
+        endTime: {type: number, nullable: true}
+        spans: {type: array, items: {$ref: '#/components/schemas/Span'}}
+        decisions: {type: array, items: {$ref: '#/components/schemas/HumanDecision'}}
+        parseIssues: {type: array, items: {$ref: '#/components/schemas/ParseIssue'}}
+    Span:
+      type: object
+      required: [id, traceId, parentId, kind, name, startTime, endTime, status, unknownAttributes]
+      properties:
+        id: {type: string}
+        traceId: {type: string}
+        parentId: {type: string, nullable: true}
+        kind: {type: string, enum: [agent, llm_call, tool_call, retrieval, generating, event, span]}
+        name: {type: string}
+        startTime: {type: number}
+        endTime: {type: number, nullable: true}
+        status: {type: string, enum: [ok, error, warning, running, awaiting_approval, cancelled]}
+        statusMessage: {type: string}
+        usage: {type: object, additionalProperties: true}
+        cost: {type: object, additionalProperties: true}
+        llm: {type: object, additionalProperties: true}
+        tool: {type: object, additionalProperties: true}
+        unknownAttributes: {type: object, additionalProperties: true}
+    ParseIssue:
+      type: object
+      required: [severity, code, detail]
+      properties:
+        severity: {type: string, enum: [warn, error]}
+        code: {type: string}
+        detail: {type: string}
+        spanId: {type: string}
+        spanIndex: {type: integer, minimum: 0}
+        decisionIndex: {type: integer, minimum: 0}
+    Approval:
+      type: object
+      required: [id, traceId, spanId, state]
+      properties:
+        id: {type: string}
+        traceId: {type: string}
+        spanId: {type: string}
+        state: {type: string, enum: [pending, decided]}
+    DecisionInput:
+      type: object
+      additionalProperties: false
+      required: [verdict, decidedBy]
+      oneOf:
+        - type: object
+          required: [editedArguments]
+          properties:
+            verdict: {type: string, enum: [edit]}
+        - type: object
+          properties:
+            verdict: {type: string, enum: [approve, deny]}
+          not:
+            required: [editedArguments]
+      properties:
+        verdict: {type: string, enum: [approve, deny, edit]}
+        decidedBy: {type: string, minLength: 1}
+        editedArguments: {nullable: true}
+        rationale: {type: string}
+        issueTags: {type: array, items: {type: string}}
+        severity: {type: string, enum: [low, medium, high]}
+    HumanDecision:
+      type: object
+      required: [id, spanId, verdict, decidedAt, decidedBy]
+      properties:
+        id: {type: string}
+        spanId: {type: string}
+        verdict: {type: string, enum: [approve, deny, edit]}
+        editedArguments: {nullable: true}
+        rationale: {type: string}
+        issueTags: {type: array, items: {type: string}}
+        severity: {type: string, enum: [low, medium, high]}
+        decidedAt: {type: integer, format: int64}
+        decidedBy: {type: string}
