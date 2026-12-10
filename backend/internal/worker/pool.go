@@ -116,7 +116,7 @@ func (p *Pool) runWorker(ctx context.Context, workerID int, ch <-chan Delivery) 
 
 func (p *Pool) handleDelivery(ctx context.Context, workerID int, d Delivery) {
 	var msg domain.ImportMessage
-	if err := json.Unmarshal(d.Body(), &msg); err != nil || msg.JobID == "" {
+	if err := json.Unmarshal(d.Body(), &msg); err != nil || msg.JobID == "" || msg.EventID == "" || msg.SchemaVersion != domain.ImportMessageSchemaVersion {
 		reason := "malformed import message"
 		if err != nil {
 			reason = fmt.Sprintf("malformed import message: %v", err)
@@ -128,8 +128,12 @@ func (p *Pool) handleDelivery(ctx context.Context, workerID int, d Delivery) {
 
 	startRes, err := p.jobs.TryStart(ctx, msg.JobID, p.cfg.LeaseTimeout)
 	if err != nil {
+		if errors.Is(err, domain.ErrJobNotFound) {
+			p.sendToDLQ(ctx, workerID, msg.JobID, d, err.Error())
+			return
+		}
 		p.cfg.Logger.Error("failed to acquire job lease", "worker", workerID, "jobId", msg.JobID, "err", err)
-		_ = d.Nack(true)
+		p.requeueWithDelay(ctx, d)
 		return
 	}
 	switch startRes.Status {
@@ -149,7 +153,7 @@ func (p *Pool) handleDelivery(ctx context.Context, workerID int, d Delivery) {
 		return
 	case domain.StartBusy:
 		p.cfg.Logger.Debug("job lease held by another worker", "worker", workerID, "jobId", msg.JobID)
-		_ = d.Nack(true)
+		p.requeueWithDelay(ctx, d)
 		return
 	case domain.StartAcquired:
 		p.notify(ctx, msg.JobID, domain.JobStateProcessing)

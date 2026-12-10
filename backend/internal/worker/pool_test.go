@@ -493,3 +493,22 @@ func TestPoolMalformedMessageDeadLetterFailureRequeues(t *testing.T) {
 		t.Fatalf("expected malformed delivery to be requeued when DLQ publish fails")
 	}
 }
+
+func TestPoolMissingJobIsDeadLettered(t *testing.T) {
+	pool := NewPool(funcProcessor(func(context.Context, string) error { t.Fatal("processor called for missing job"); return nil }), newMemJobStore(), Config{RetryDelay: time.Millisecond})
+	d := newFakeDelivery("missing", 1)
+	pool.handleDelivery(context.Background(), 1, d)
+	if !d.deadLetter || d.nacked {
+		t.Fatal("missing job must go to DLQ rather than an infinite requeue")
+	}
+}
+
+func TestPoolRejectsUnsupportedSchema(t *testing.T) {
+	pool := NewPool(funcProcessor(func(context.Context, string) error { t.Fatal("processor called for unsupported schema"); return nil }), newMemJobStore("j1"), Config{})
+	d := newFakeDelivery("j1", 1)
+	d.body = []byte(`{"eventId":"e1","jobId":"j1","schemaVersion":2}`)
+	pool.handleDelivery(context.Background(), 1, d)
+	if !d.deadLetter {
+		t.Fatal("unsupported schema must go to DLQ")
+	}
+}
