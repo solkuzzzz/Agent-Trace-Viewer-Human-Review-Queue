@@ -48,6 +48,10 @@ Hierarchy is the correct primary representation: an agent run _is_ a tree (agent
 
 ## Quick start
 
+**Backend demonstration without frontend:** see [the presentation guide](docs/backend-demo.md).
+On Windows run `powershell -ExecutionPolicy Bypass -File .\scripts\demo-backend.ps1`
+with Docker Desktop running. The demonstration uses the real API, database and queue.
+
 ```bash
 git clone https://github.com/solkuzzzz/Agent-Trace-Viewer-Human-Review-Queue.git
 cd Agent-Trace-Viewer-Human-Review-Queue

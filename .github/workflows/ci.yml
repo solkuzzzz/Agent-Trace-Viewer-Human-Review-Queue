@@ -91,6 +91,7 @@ jobs:
         run: docker build -f deploy/frontend.Dockerfile .
       - name: Smoke test through Nginx
         run: |
+          set -o pipefail
           docker compose up -d --build --wait --wait-timeout 120
           curl --fail --retry 20 --retry-all-errors --retry-delay 1 http://localhost:8080/ready
           curl --fail http://localhost:3000/swagger/ > /dev/null
@@ -98,6 +99,14 @@ jobs:
           curl --fail http://localhost:3000/openapi.yaml > /dev/null
           python3 -c 'import json; json.dump({"id":"proxy-smoke","name":"x"*1100000,"startTime":0,"endTime":None,"spans":[]}, open("/tmp/proxy-smoke.json", "w"))'
           curl --fail -F file=@/tmp/proxy-smoke.json http://localhost:3000/api/v1/imports
+          docker compose run --rm --no-deps --entrypoint /app/demo backend -api http://backend:8080 | tee /tmp/backend-demo.txt
+      - name: Save backend demonstration transcript
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-demo
+          path: /tmp/backend-demo.txt
+          if-no-files-found: error
+          retention-days: 7
       - name: Collect Compose logs
         if: failure()
         run: docker compose logs --no-color

@@ -4,6 +4,10 @@ The backend is a modular monolith. The HTTP API, PostgreSQL outbox, RabbitMQ,
 worker pool and JSON/JSONL import processor run together in `cmd/api`.
 All packages and tests belong to the single `backend/go.mod` module.
 
+For the completed local teaching MVP, follow the [backend demonstration guide](../docs/backend-demo.md).
+It runs seven checks against the real HTTP API, including all three decisions,
+audit export and invalid imports. Frontend and SSE are outside this first milestone.
+
 ## Run
 
 From the repository root:
